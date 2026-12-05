@@ -385,16 +385,22 @@
      {:licensed 0 :disagreeing []}
      commute-map)))
 
-(defn- advanced
-  "`advance` over a shape already `prepared`."
-  [{sh :shape f :step :as p} events event opts]
-  (let [state  (replayed p events opts)
-        landed (f state event)]
+(defn- landed-in
+  "`advance` over a shape already `prepared`, from `state`, the state `events` lands in:
+   the run it grows into and the state that lands in, `[events state]`, so a caller that
+   already holds the state replays nothing."
+  [{sh :shape f :step} state events event opts]
+  (let [landed (f state event)]
     (when-let [on (:on opts)]
       (let [path (nth (last (levels sh state)) 2)]
         (on (cond-> {:event event :from (:id state) :to (:id landed) :state landed}
               (seq path) (assoc :within path)))))
-    (conj (vec events) event)))
+    [(conj (vec events) event) landed]))
+
+(defn- advanced
+  "`advance` over a shape already `prepared`."
+  [p events event opts]
+  (first (landed-in p (replayed p events opts) events event opts)))
 
 (defn advance
   "One event applied to a run: the run it grows into, and `:on` told what happened.
@@ -428,20 +434,26 @@
                       {:at (:id st) :event id :explain (dissoc wrong :schema)})))
     (fn [] (assoc (report seen) :id id))))
 
-(defn- stepped
-  "`step` over a shape already `prepared` — which is how `drive` compiles once for a
-   whole run rather than once a turn."
-  [p events opts]
-  (let [state    (replayed p events opts)
-        [t s st] (turn p state (or (:permitted opts) any?))
+(defn- turned
+  "`step` over a shape already `prepared`, from `state`, the state `events` lands in:
+   the run and the state it lands in, `[events state]`. `drive` carries the state from
+   one turn to the next, so it replays a run once and not once a turn."
+  [p state events opts]
+  (let [[t s st] (turn p state (or (:permitted opts) any?))
         ids      (cond (:held t) nil
                        (:event t) [(:event t)]
                        :else (:events t))]
     (if (empty? ids)
-      (vec events)
+      [(vec events) state]
       (let [run  (or (:reports opts) (fn [thunks] (mapv #(%) thunks)))
             evts (run (mapv #(reported s st %) ids))]
-        (reduce (fn [es e] (advanced p es e opts)) (vec events) evts)))))
+        (reduce (fn [[es at] e] (landed-in p at es e opts)) [(vec events) state] evts)))))
+
+(defn- stepped
+  "`step` over a shape already `prepared` — which is how `drive` compiles once for a
+   whole run rather than once a turn."
+  [p events opts]
+  (first (turned p (replayed p events opts) events opts)))
 
 (defn step
   "One turn: find what the state `events` lands in is waiting to be told, go and
@@ -492,10 +504,16 @@
    [{:id :drive-needs-no-counter
      :kind :decision
      :says "`drive` needs no counter: the stopping rule is IN THE SHAPE — a final state, a park on the world, a hold this run declared — so the loop's whole job is noticing that `step` answered what it was given. Driving from [] runs the whole machine and driving from a run carries it on; there is no second code path for resuming."
-     :cites [:a-budget-in-drive-was-not-taken :a-run-is-the-vector-of-events]}]}
+     :cites [:a-budget-in-drive-was-not-taken :a-run-is-the-vector-of-events]}
+    {:id :drive-replays-a-run-once
+     :kind :decision
+     :says "`drive` replays the run it is handed once, then carries the state each turn lands in to the next, so a run of n events costs n applications and not the square of n. `step`, `advance` and `where` still answer a run from its events alone: the state carried is what replaying them would make — for a `:context` whose guards, `:ignored` and handlers are functions of the state and the event, which is what `compile` asks of them. One that reads an atom or a clock, or counts its calls, is now asked once per event applied and not again on every turn's replay, and `the-carried-state-is-the-replayed-one` holds the two equal."
+     :why "Each turn replayed the whole run, and again for each event applied: one consumer's run of 19 events took 2.5s to drive and 150ms to replay. github.com/robertluo/state-graph/issues/16."
+     :cites [:drive-needs-no-counter]
+     :when "2026-12-05"}]}
   ([sh events] (drive sh events {}))
   ([sh events opts]
    (let [p (prepared sh (:context opts))]
-     (loop [es (vec events)]
-       (let [next (stepped p es opts)]
-         (if (= next es) es (recur next)))))))
+     (loop [es (vec events) st (replayed p es opts)]
+       (let [[grown landed] (turned p st es opts)]
+         (if (= grown es) es (recur grown landed)))))))

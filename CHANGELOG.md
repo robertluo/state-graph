@@ -7,6 +7,12 @@ metadata on the vars and namespaces themselves; see AGENTS.md for how to reach i
 
 The first version meant to be used from outside the repository it was built in.
 
+- `drive` replays the run it is handed once and carries the state each turn lands in to the
+  next, where it replayed the whole run every turn, and again for every event applied: a run of
+  n events costs n applications and not the square of n. For a `:context` that is a function of
+  the state and the event, what it answers is unchanged, and so is what `:on` is told; one that
+  reads an atom or a clock, or counts its calls, is now asked once per event and not on every
+  turn's replay. `step`, `advance` and `where` still answer a run from its events alone.
 - On the JVM a fingerprint is digested with the host's own SHA-256, two orders of magnitude
   faster than the one written out, which ClojureScript still uses; a property test holds the two
   equal, and every fingerprint is unchanged. `canonical` prints each part once to sort it, where
