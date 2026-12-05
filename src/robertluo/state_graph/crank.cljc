@@ -507,7 +507,7 @@
      :cites [:a-budget-in-drive-was-not-taken :a-run-is-the-vector-of-events]}
     {:id :drive-replays-a-run-once
      :kind :decision
-     :says "`drive` replays the run it is handed once, then carries the state each turn lands in to the next, so a run of n events costs n applications and not the square of n. `step`, `advance` and `where` still answer a run from its events alone: the state carried is what replaying them would make."
+     :says "`drive` replays the run it is handed once, then carries the state each turn lands in to the next, so a run of n events costs n applications and not the square of n. `step`, `advance` and `where` still answer a run from its events alone: the state carried is what replaying them would make — for a `:context` whose guards, `:ignored` and handlers are functions of the state and the event, which is what `compile` asks of them. One that reads an atom or a clock, or counts its calls, is now asked once per event applied and not again on every turn's replay, and `the-carried-state-is-the-replayed-one` holds the two equal."
      :why "Each turn replayed the whole run, and again for each event applied: one consumer's run of 19 events took 2.5s to drive and 150ms to replay. github.com/robertluo/state-graph/issues/16."
      :cites [:drive-needs-no-counter]
      :when "2026-12-05"}]}

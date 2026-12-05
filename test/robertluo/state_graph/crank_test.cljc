@@ -277,3 +277,31 @@
                             (fn [sh]
                               (sut/awaiting sh (cranked sh n))
                               (sut/where sh (cranked sh n) {:context {:ignored (fn [s _] s)}})))))))
+
+(defn- budgeted
+  "A `:reports` that answers n turns and then nothing — which a turn takes as the run not
+   moving, so `drive` stops on a generated shape that is an infinite machine."
+  [n]
+  (let [left (atom n)]
+    (fn [thunks]
+      (if (pos? (swap! left dec)) (mapv #(%) thunks) []))))
+
+(defspec the-carried-state-is-the-replayed-one 100
+  ;; `drive` REPLAYS A RUN ONCE and carries the state from turn to turn, where `step`
+  ;; replays the run every time. Two things hold that up, both checked against the doors
+  ;; that answer from the events alone: every state `:on` is told is the state `where`
+  ;; replays that prefix of the run into, and the run `drive` gets to is the run `step`
+  ;; iterated to a standstill gets to.
+  (prop/for-all [parts ts/gen-driven-shape
+                 n (gen/choose 1 8)]
+    (let [sh   (apply sg/shape parts)
+          told (atom [])
+          run  (sut/drive sh [] {:reports (budgeted n) :on #(swap! told conj (:state %))})
+          opts {:reports (budgeted n)}
+          stepped (loop [es []]
+                    (let [nx (sut/step sh es opts)]
+                      (if (= nx es) es (recur nx))))]
+      (and (= run stepped)
+           (= (count run) (count @told))
+           (every? (fn [i] (= (nth @told i) (sut/where sh (subvec run 0 (inc i)))))
+                   (range (count run)))))))
