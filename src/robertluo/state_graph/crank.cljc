@@ -447,7 +447,7 @@
       [(vec events) state]
       (let [run  (or (:reports opts) (fn [thunks] (mapv #(%) thunks)))
             evts (run (mapv #(reported s st %) ids))]
-        (reduce (fn [[es st] e] (landed-in p st es e opts)) [(vec events) state] evts)))))
+        (reduce (fn [[es at] e] (landed-in p at es e opts)) [(vec events) state] evts)))))
 
 (defn- stepped
   "`step` over a shape already `prepared` — which is how `drive` compiles once for a
@@ -515,5 +515,5 @@
   ([sh events opts]
    (let [p (prepared sh (:context opts))]
      (loop [es (vec events) st (replayed p es opts)]
-       (let [[next landed] (turned p st es opts)]
-         (if (= (count next) (count es)) es (recur next landed)))))))
+       (let [[grown landed] (turned p st es opts)]
+         (if (= grown es) es (recur grown landed)))))))
