@@ -7,6 +7,11 @@ metadata on the vars and namespaces themselves; see AGENTS.md for how to reach i
 
 The first version meant to be used from outside the repository it was built in.
 
+- The graph algorithms come from `io.github.robertluo/digraph`, a library shared with
+  clj-petri, and `graph` delegates to it with its signatures unchanged. `components` is
+  Tarjan's algorithm, linear in the size of the graph where it was quadratic, and neither it
+  nor `isomorphism` recurses, so neither can overflow the stack on a deep graph. The
+  components found are the same.
 - `drive` replays the run it is handed once and carries the state each turn lands in to the
   next, where it replayed the whole run every turn, and again for every event applied: a run of
   n events costs n applications and not the square of n. For a `:context` that is a function of
