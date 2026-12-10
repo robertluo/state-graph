@@ -10,7 +10,10 @@
    what lets it be written once, for both hosts, and tested against a reference model rather
    than against a machine.
 
-   Requires malli, for its signatures, and nothing else."
+   THE ALGORITHMS ARE robertluo.digraph's, a library shared with clj-petri: this namespace
+   keeps the vocabulary and the signatures, and delegates.
+
+   Requires malli, for its signatures, and robertluo.digraph."
   {:knowledge
    [{:id :the-graph-algorithms-are-generic-and-below-the-shape
      :kind :decision
@@ -22,8 +25,17 @@
      :kind :decision
      :says "Each algorithm here is the plainest one that is correct at the size of a state machine — a component is the meet of a forward and a backward closure, a topological order is Kahn's, an isomorphism is a backtracking search pruned by label signatures — rather than the fastest one known."
      :why "A state machine has tens of states and not millions, and the whole reason the graph library went was that borrowing one cost more than writing what was used. Where the size assumption breaks, the component and the isomorphism search are what to replace first."
-     :cites [:the-graph-algorithms-are-generic-and-below-the-shape]}]}
-  (:require [clojure.set :as set]))
+     :cites [:the-graph-algorithms-are-generic-and-below-the-shape]}
+    {:id :the-graph-algorithms-are-shared-with-clj-petri
+     :kind :decision
+     :says "The algorithms here moved to robertluo.digraph, a library of their own that clj-petri uses too; this namespace keeps its vocabulary and signatures and delegates. A component is now found by Tarjan's algorithm, linear and on an explicit stack, and the isomorphism search backtracks on an explicit stack."
+     :why "clj-petri explores Petri net state spaces of a hundred thousand markings, where the meet of a forward and a backward closure per component is quadratic and a recursive search overflows the stack. Writing the faster algorithm once, for both, was chosen over clj-petri depending on state-graph for its graph code."
+     :from "the author, 2026-12-10, asked whether clj-petri should depend on state-graph for graph code or the algorithms move to a small library both use: \"shared it\""
+     :when "2026-12-10"
+     :see [:robertluo.digraph]
+     :cites [:the-graph-algorithms-are-generic-and-below-the-shape]
+     :supersedes [:a-graph-algorithm-is-written-rather-than-borrowed]}]}
+  (:require [robertluo.digraph :as digraph]))
 
 ;;; ---------------------------------------------------------------- vocabulary
 
@@ -44,51 +56,27 @@
    touches it."
   [:map-of :any [:set :any]])
 
-(defn- label
-  "What an edge carries besides its ends."
-  [e]
-  (dissoc e :from :to))
-
-(defn- ordered
-  "Sorted by printed form, so that what a set iterates in no particular order is walked in
-   one, each printed once. Deterministic only where the values are plain data — a closure
-   prints its address."
-  [xs]
-  (map second (sort-by first (map (juxt pr-str identity) xs))))
-
 ;;; ---------------------------------------------------------------- adjacency
-
-(defn- adjacent
-  [{:keys [nodes edges]} near far]
-  (reduce (fn [m e] (update m (near e) (fnil conj #{}) (far e)))
-          (zipmap (keys nodes) (repeat #{}))
-          edges))
 
 (defn successors
   "{node -> the nodes ONE EDGE AWAY}, for every node; empty where a node has nowhere to go."
   {:malli/schema [:=> [:cat Graph] Adjacency]}
   [g]
-  (adjacent g :from :to))
+  (digraph/successors g))
 
 (defn predecessors
   "{node -> the nodes ONE EDGE BEFORE it}, for every node — `successors` with every edge
    reversed."
   {:malli/schema [:=> [:cat Graph] Adjacency]}
   [g]
-  (adjacent g :to :from))
+  (digraph/predecessors g))
 
 (defn reachable
   "Every node reachable from `roots` along `next-of` — an Adjacency, forwards or backwards —
    the roots included."
   {:malli/schema [:=> [:cat Adjacency [:sequential :any]] [:set :any]]}
   [next-of roots]
-  (loop [seen #{} stack (vec roots)]
-    (if (seq stack)
-      (let [n (peek stack)]
-        (if (seen n)
-          (recur seen (pop stack))
-          (recur (conj seen n) (into (pop stack) (get next-of n)))))
-      seen)))
+  (digraph/reachable next-of roots))
 
 ;;; -------------------------------------------------------------------- paths
 
@@ -101,19 +89,8 @@
    out-edges are tried in printed order so that it is the same one every time — which holds
    where the edges are plain data."
   {:malli/schema [:=> [:cat Graph :any] [:map-of :any [:vector Edge]]]}
-  [{:keys [edges]} from]
-  (let [out (group-by :from (ordered (distinct edges)))]
-    (loop [frontier [from] found {from []}]
-      (if (empty? frontier)
-        found
-        (let [[found' next]
-              (reduce (fn [[f nx] e]
-                        (if (contains? f (:to e))
-                          [f nx]
-                          [(assoc f (:to e) (conj (f (:from e)) e)) (conj nx (:to e))]))
-                      [found []]
-                      (mapcat out frontier))]
-          (recur next found'))))))
+  [g from]
+  (digraph/paths g from))
 
 ;;; ------------------------------------------------------------------ structure
 
@@ -122,12 +99,7 @@
    same set exactly when each reaches the other. A node on no cycle is a component of one."
   {:malli/schema [:=> [:cat Graph] [:set [:set :any]]]}
   [g]
-  (let [fwd (successors g) back (predecessors g)]
-    (loop [left (set (keys (:nodes g))) found #{}]
-      (if-let [n (first left)]
-        (let [c (set/intersection (reachable fwd [n]) (reachable back [n]))]
-          (recur (set/difference left c) (conj found c)))
-        found))))
+  (set (digraph/components (successors g))))
 
 (defn topsort
   "The nodes in an order every edge goes FORWARD in, or nil where there is a cycle — a
@@ -135,33 +107,9 @@
    of the nodes ready together the first in printed order goes first."
   {:malli/schema [:=> [:cat Graph] [:maybe [:vector :any]]]}
   [g]
-  (let [fwd (successors g)
-        waiting (update-vals (predecessors g) count)]
-    (loop [ready (ordered (filter (comp zero? waiting) (keys waiting)))
-           waiting waiting
-           placed []]
-      (if-let [n (first ready)]
-        (let [freed (for [m (fwd n) :when (= 1 (waiting m))] m)
-              waiting (reduce #(update %1 %2 dec) waiting (fwd n))]
-          (recur (ordered (concat (rest ready) freed)) waiting (conj placed n)))
-        (when (= (count placed) (count (:nodes g))) placed)))))
+  (digraph/topsort g))
 
 ;;; --------------------------------------------------------------- comparison
-
-(defn- between
-  "{[from to] {label count}} — how many edges of each label join each ordered pair."
-  [{:keys [edges]}]
-  (reduce (fn [m e] (update-in m [[(:from e) (:to e)] (label e)] (fnil inc 0)))
-          {}
-          edges))
-
-(defn- signature
-  "What any image of a node must share with it: its own label, and the labels of the edges
-   leaving it and arriving at it, counted."
-  [{:keys [nodes edges]} n]
-  [(get nodes n)
-   (frequencies (map label (filter #(= n (:from %)) edges)))
-   (frequencies (map label (filter #(= n (:to %)) edges)))])
 
 (defn isomorphism
   "A one-to-one renaming of `a`'s nodes onto `b`'s under which every node keeps its label and
@@ -175,26 +123,7 @@
    printed order."
   {:malli/schema [:=> [:cat Graph Graph] [:maybe [:map-of :any :any]]]}
   [a b]
-  (when (and (= (count (:nodes a)) (count (:nodes b)))
-             (= (count (:edges a)) (count (:edges b)))
-             (= (frequencies (vals (:nodes a))) (frequencies (vals (:nodes b)))))
-    (let [pa (between a) pb (between b)
-          by-signature (group-by #(signature b %) (ordered (keys (:nodes b))))
-          candidates (into {} (for [n (keys (:nodes a))]
-                                [n (get by-signature (signature a n) [])]))
-          todo (sort-by (juxt (comp count candidates) pr-str) (keys (:nodes a)))
-          fits? (fn [m n c]
-                  (and (= (pa [n n]) (pb [c c]))
-                       (every? (fn [[x fx]] (and (= (pa [n x]) (pb [c fx]))
-                                                 (= (pa [x n]) (pb [fx c]))))
-                               m)))
-          extend (fn extend [m used [n & more]]
-                   (if (nil? n)
-                     m
-                     (some (fn [c] (when (and (not (used c)) (fits? m n c))
-                                     (extend (assoc m n c) (conj used c) more)))
-                           (candidates n))))]
-      (extend {} #{} todo))))
+  (digraph/isomorphism a b))
 
 (defn subgraph?
   "Is `a` contained in `b` as it stands — every node of `a` in `b` with the same label, and
@@ -202,7 +131,4 @@
    identity."
   {:malli/schema [:=> [:cat Graph Graph] :boolean]}
   [a b]
-  (let [ea (frequencies (:edges a)) eb (frequencies (:edges b))]
-    (and (every? (fn [[n l]] (and (contains? (:nodes b) n) (= l (get (:nodes b) n))))
-                 (:nodes a))
-         (every? (fn [[e k]] (<= k (get eb e 0))) ea))))
+  (digraph/subgraph? a b))
